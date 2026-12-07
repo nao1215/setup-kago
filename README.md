@@ -110,6 +110,8 @@ approved images. Upload `.kago` as an artifact:
   with:
     name: screens
     path: .kago
+    include-hidden-files: true
+    if-no-files-found: error
 ```
 
 When a shot fails, download the `screens` artifact, copy its `__screens__`
