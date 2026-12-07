@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+#
+# install_test.sh — check the Linux-only platform check and the apt package
+# list built from install-dependencies and packages.
+#
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=install.sh
+source "${here}/install.sh"
+
+failures=0
+
+pass() { printf 'ok:   %s\n' "$1"; }
+fail() { printf 'FAIL: %s\n' "$1"; failures=$((failures + 1)); }
+
+check_platform() {
+  local runner_os="$1" runner_arch="$2" want_arch="$3"
+  RUNNER_OS="$runner_os" RUNNER_ARCH="$runner_arch"
+  OS="" ARCH=""
+  detect_platform
+  if [ "$OS" != "linux" ] || [ "$ARCH" != "$want_arch" ]; then
+    fail "${runner_os}/${runner_arch} -> OS=${OS} ARCH=${ARCH} (want OS=linux ARCH=${want_arch})"
+  else
+    pass "${runner_os}/${runner_arch} -> OS=${OS} ARCH=${ARCH}"
+  fi
+}
+
+# check_platform_rejected expects detect_platform to stop with a message that
+# contains want, so a macOS or Windows job learns why it failed.
+check_platform_rejected() {
+  local runner_os="$1" runner_arch="$2" want="$3" out status
+  set +e
+  out="$(RUNNER_OS="$runner_os" RUNNER_ARCH="$runner_arch" detect_platform 2>&1)"
+  status=$?
+  set -e
+  case "$status:$out" in
+    0:*) fail "${runner_os}/${runner_arch} was accepted" ;;
+    *"$want"*) pass "${runner_os}/${runner_arch} rejected: ${out}" ;;
+    *) fail "${runner_os}/${runner_arch} failed without '${want}': ${out}" ;;
+  esac
+}
+
+# check_packages compares APT_PACKAGES, joined by single spaces, with want.
+check_packages() {
+  local deps="$1" packages="$2" want="$3" got
+  INPUT_INSTALL_DEPENDENCIES="$deps" INPUT_PACKAGES="$packages"
+  APT_PACKAGES=()
+  resolve_packages
+  got="${APT_PACKAGES[*]+"${APT_PACKAGES[*]}"}"
+  if [ "$got" != "$want" ]; then
+    fail "deps=${deps} packages=$(printf '%q' "$packages") -> '${got}' (want '${want}')"
+  else
+    pass "deps=${deps} packages=$(printf '%q' "$packages") -> '${got}'"
+  fi
+}
+
+# check_packages_count guards against a word being split or globbed: the
+# number of array elements must match, not only the joined string.
+check_packages_count() {
+  local packages="$1" want="$2"
+  INPUT_INSTALL_DEPENDENCIES="false" INPUT_PACKAGES="$packages"
+  APT_PACKAGES=()
+  resolve_packages
+  if [ "${#APT_PACKAGES[@]}" -ne "$want" ]; then
+    fail "packages=$(printf '%q' "$packages") -> ${#APT_PACKAGES[@]} element(s) (want ${want})"
+  else
+    pass "packages=$(printf '%q' "$packages") -> ${#APT_PACKAGES[@]} element(s)"
+  fi
+}
+
+check_packages_rejected() {
+  local packages="$1" out status
+  set +e
+  out="$(INPUT_INSTALL_DEPENDENCIES=true INPUT_PACKAGES="$packages" resolve_packages 2>&1)"
+  status=$?
+  set -e
+  case "$status:$out" in
+    0:*) fail "packages=$(printf '%q' "$packages") was accepted" ;;
+    *'invalid package'*) pass "packages=$(printf '%q' "$packages") rejected" ;;
+    *) fail "packages=$(printf '%q' "$packages") failed without naming the package: ${out}" ;;
+  esac
+}
+
+check_platform Linux X64 amd64
+check_platform Linux ARM64 arm64
+check_platform Linux x86_64 amd64
+check_platform Linux aarch64 arm64
+check_platform_rejected macOS ARM64 "kago runs only on Linux, but this runner is macOS"
+check_platform_rejected Windows X64 "kago runs only on Linux, but this runner is Windows"
+check_platform_rejected "" X64 "kago runs only on Linux"
+check_platform_rejected Linux ARM "unsupported runner architecture"
+
+runtime="labwc xwayland wlr-randr mesa-vulkan-drivers"
+check_packages true "" "$runtime"
+check_packages true "x11-apps" "$runtime x11-apps"
+check_packages true "  x11-apps   fonts-noto-cjk " "$runtime x11-apps fonts-noto-cjk"
+check_packages true $'x11-apps\nfonts-noto-cjk\n' "$runtime x11-apps fonts-noto-cjk" # a YAML block scalar
+check_packages true $'x11-apps\r\nfonts-noto-cjk' "$runtime x11-apps fonts-noto-cjk"
+check_packages true $'x11-apps\tfonts-noto-cjk' "$runtime x11-apps fonts-noto-cjk"
+check_packages false "" ""
+check_packages false "x11-apps" "x11-apps"
+check_packages true "libgtk-3-0t64:amd64" "$runtime libgtk-3-0t64:amd64"
+check_packages true "x11-apps=7.7+11build4" "$runtime x11-apps=7.7+11build4"
+check_packages true "g++ libstdc++6" "$runtime g++ libstdc++6"
+check_packages_count "x11-apps fonts-noto-cjk" 2
+# A glob must stay a word and then be rejected, never expand to file names.
+check_packages_rejected "*"
+check_packages_rejected "fonts-*"
+check_packages_rejected "-o"              # an apt-get option
+check_packages_rejected "x11-apps --allow-unauthenticated"
+check_packages_rejected 'x11-apps;id'     # shell syntax
+# shellcheck disable=SC2016 # the command substitution must reach the check unexpanded
+# shellcheck disable=SC2016 # the command substitution must reach the check unexpanded
+check_packages_rejected '$(id)'
+check_packages_rejected "X11-apps"        # Debian names are lower case
+check_packages_rejected "a"               # at least two characters
+
+# check_apt_calls runs install_packages with sudo and apt-get replaced by a
+# recorder, and compares every call, one argument per line, with want.
+check_apt_calls() {
+  local label="$1" want="$2" got log
+  log="$(mktemp)"
+  # The recorders are only called through install_packages below.
+  # shellcheck disable=SC2329
+  sudo() { printf '<%s>' sudo "$@" >>"$log"; printf '\n' >>"$log"; }
+  # shellcheck disable=SC2329
+  apt-get() { printf '<%s>' apt-get "$@" >>"$log"; printf '\n' >>"$log"; }
+  # shellcheck disable=SC2329
+  id() { printf '1001\n'; }
+  install_packages >/dev/null
+  unset -f sudo apt-get id
+  got="$(cat "$log")"
+  rm -f "$log"
+  if [ "$got" != "$want" ]; then
+    fail "${label}: apt calls"$'\n'"${got}"$'\n'"want"$'\n'"${want}"
+  else
+    pass "${label}: apt calls"
+  fi
+}
+
+APT_PACKAGES=(labwc x11-apps)
+check_apt_calls "two packages" "<sudo><apt-get><update>
+<sudo><env><DEBIAN_FRONTEND=noninteractive><apt-get><install><-y><--no-install-recommends><labwc><x11-apps>"
+APT_PACKAGES=()
+check_apt_calls "no packages" ""
+
+if [ "$failures" -ne 0 ]; then
+  printf '%d test(s) failed\n' "$failures" >&2
+  exit 1
+fi
+printf 'all install tests passed\n'

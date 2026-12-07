@@ -1,0 +1,4 @@
+# kago writes these when the test spec runs locally.
+.kago/
+testdata/__screens__/
+__pycache__/

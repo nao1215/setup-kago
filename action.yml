@@ -1,0 +1,71 @@
+name: "Setup kago"
+description: "Install the kago GUI regression testing CLI and the headless compositor it needs (Linux amd64 / arm64)."
+author: "CHIKAMATSU Naohiro"
+
+branding:
+  icon: "monitor"
+  color: "blue"
+
+inputs:
+  version:
+    description: 'Version of kago to install (e.g. "v0.1.0" or "0.1.0"). Use "latest" to install the most recent release.'
+    required: false
+    default: "latest"
+  install-dependencies:
+    description: 'Install the apt packages kago needs at run time: labwc, xwayland, wlr-randr and mesa-vulkan-drivers. Set to "false" to skip them.'
+    required: false
+    default: "true"
+  packages:
+    description: "More apt packages to install, space-separated (for example the application under test or fonts). Installed even when install-dependencies is false."
+    required: false
+    default: ""
+  github-token:
+    description: "GitHub token used for API requests and downloads to avoid rate limiting."
+    required: false
+    default: ${{ github.token }}
+  install-dir:
+    description: "Directory to install the kago binary into. Defaults to $HOME/.kago/bin."
+    required: false
+    default: ""
+  verify-checksum:
+    description: 'Verify the downloaded archive against checksums.txt (SHA-256). Set to "false" to skip.'
+    required: false
+    default: "true"
+  verify-attestation:
+    description: 'Verify the archive build provenance with "gh attestation verify". Requires the gh CLI. Opt-in.'
+    required: false
+    default: "false"
+  add-to-path:
+    description: 'Add the install directory to PATH for subsequent steps. Set to "false" to only expose the outputs.'
+    required: false
+    default: "true"
+
+outputs:
+  version:
+    description: "The resolved version of kago that was installed (e.g. v0.1.0)."
+    value: ${{ steps.install.outputs.version }}
+  bin-path:
+    description: "Absolute path to the installed kago binary."
+    value: ${{ steps.install.outputs.bin-path }}
+  install-dir:
+    description: "Directory the kago binary was installed into (added to PATH)."
+    value: ${{ steps.install.outputs.install-dir }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_INSTALL_DEPENDENCIES: ${{ inputs.install-dependencies }}
+        INPUT_PACKAGES: ${{ inputs.packages }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_INSTALL_DIR: ${{ inputs.install-dir }}
+        INPUT_VERIFY_CHECKSUM: ${{ inputs.verify-checksum }}
+        INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        INPUT_ADD_TO_PATH: ${{ inputs.add-to-path }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        RUNNER_OS: ${{ runner.os }}
+        RUNNER_ARCH: ${{ runner.arch }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/install.sh"

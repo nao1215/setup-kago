@@ -1,0 +1,195 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Static checks — these always run.
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run ShellCheck
+        # -x lets ShellCheck follow the sourced install.sh from the tests.
+        run: shellcheck -x scripts/install.sh scripts/install_test.sh scripts/version_test.sh scripts/release_meta.sh scripts/release_meta_test.sh
+
+      - name: Run actionlint
+        uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
+
+      - name: Test version normalization
+        run: bash scripts/version_test.sh
+
+      - name: Test the platform check and the apt package list
+        run: bash scripts/install_test.sh
+
+      - name: Test release tag normalization
+        run: bash scripts/release_meta_test.sh
+
+  # Install kago with its compositor on both released architectures, then run
+  # a real GUI spec: approving the shot and comparing against it proves that
+  # labwc, Xwayland and the Vulkan driver work, not only that the binary runs.
+  install:
+    name: Install and run a spec (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup kago
+        id: setup
+        uses: ./
+        with:
+          version: latest
+          packages: x11-apps
+
+      - name: Print resolved outputs
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+          OUT_BIN_PATH: ${{ steps.setup.outputs.bin-path }}
+          OUT_INSTALL_DIR: ${{ steps.setup.outputs.install-dir }}
+        run: |
+          echo "version=${OUT_VERSION}"
+          echo "bin-path=${OUT_BIN_PATH}"
+          echo "install-dir=${OUT_INSTALL_DIR}"
+
+      - name: Verify kago on PATH
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+        run: |
+          command -v kago
+          got="$(kago version)"
+          echo "${got}"
+          test "${got}" = "kago ${OUT_VERSION}"
+
+      - name: Approve the xeyes shot
+        working-directory: testdata
+        run: kago snapshot update xeyes.kago.yaml
+
+      - name: Compare against the approved shot
+        working-directory: testdata
+        run: kago run xeyes.kago.yaml
+
+      - name: Keep the screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens-${{ matrix.os }}
+          path: testdata/.kago
+          retention-days: 5
+
+  # A pinned version must install exactly that release, whether the input has
+  # the leading "v" or not, and a custom install-dir must be honoured.
+  install-pinned:
+    name: Install pinned ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [v0.1.0, 0.1.0]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup kago
+        id: setup
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+          install-dir: ${{ runner.temp }}/kago-pinned
+          install-dependencies: "false"
+
+      - name: Verify the pinned release was installed
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+          OUT_BIN_PATH: ${{ steps.setup.outputs.bin-path }}
+          OUT_INSTALL_DIR: ${{ steps.setup.outputs.install-dir }}
+          WANT_DIR: ${{ runner.temp }}/kago-pinned
+        run: |
+          test "${OUT_VERSION}" = "v0.1.0" || { echo "version output: ${OUT_VERSION}" >&2; exit 1; }
+          test "${OUT_INSTALL_DIR}" = "${WANT_DIR}" || { echo "install-dir output: ${OUT_INSTALL_DIR}" >&2; exit 1; }
+          test -x "${OUT_BIN_PATH}" || { echo "bin-path is not executable: ${OUT_BIN_PATH}" >&2; exit 1; }
+          got="$(kago version)"
+          echo "${got}"
+          test "${got}" = "kago v0.1.0"
+
+  # A release that does not exist, or a malformed version, must fail the step
+  # instead of installing something else or succeeding with nothing on PATH.
+  install-invalid:
+    name: Install invalid version ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [v0.0.0, V0.1.0]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup kago with a version that cannot be installed
+        id: setup
+        continue-on-error: true
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+
+      - name: Expect the setup step to have failed
+        env:
+          OUTCOME: ${{ steps.setup.outcome }}
+        run: |
+          test "${OUTCOME}" = "failure" || { echo "setup outcome: ${OUTCOME}" >&2; exit 1; }
+          if command -v kago >/dev/null 2>&1; then
+            echo "kago is on PATH after a failed install: $(command -v kago)" >&2
+            exit 1
+          fi
+
+  # kago releases only Linux binaries, so other runners must fail at once.
+  install-unsupported:
+    name: Install on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup kago on a runner kago does not support
+        id: setup
+        continue-on-error: true
+        uses: ./
+
+      - name: Expect the setup step to have failed
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.setup.outcome }}
+        run: |
+          test "${OUTCOME}" = "failure" || { echo "setup outcome: ${OUTCOME}" >&2; exit 1; }
+          if command -v kago >/dev/null 2>&1; then
+            echo "kago is on PATH after a failed install: $(command -v kago)" >&2
+            exit 1
+          fi

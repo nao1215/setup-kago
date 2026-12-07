@@ -1,0 +1,22 @@
+# The smallest real GUI spec: xeyes (apt package x11-apps) under kago's
+# headless labwc and Xwayland. The test workflow approves the shot with
+# `kago snapshot update` and then compares against it with `kago run`, which
+# fails if the compositor packages the action installs do not work.
+version: '1'
+suite:
+  name: setup-kago
+app:
+  command: "xeyes -geometry 320x240+0+0 -fg '#203050' -bg '#eeeeee'"
+  size: [320, 240]
+  env:
+    LANG: C.UTF-8
+    LC_ALL: C.UTF-8
+  timeout: 60s
+settling:
+  stable_for: 400ms
+  timeout: 15s
+scenarios:
+  - name: xeyes
+    steps:
+      - move: [300, 220]
+      - shot: eyes
