@@ -228,12 +228,23 @@ sha256() {
   fi
 }
 
-# extract unpacks a .tar.gz or .zip archive into a directory. Git Bash on
-# Windows has unzip; its GNU tar cannot read a zip.
+# extract unpacks a .tar.gz or .zip archive into a directory. Git Bash on a
+# Windows runner has no unzip, and its GNU tar cannot read a zip; Windows' own
+# tar.exe (bsdtar) can.
 extract() {
   local archive="$1" dir="$2"
   case "$archive" in
-    *.zip) unzip -q "$archive" -d "$dir" || die "could not unpack $(basename "$archive")" ;;
+    *.zip)
+      if command -v unzip >/dev/null 2>&1; then
+        unzip -q "$archive" -d "$dir" || die "could not unpack $(basename "$archive")"
+      else
+        local bsdtar
+        bsdtar="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
+        [ -x "$bsdtar" ] || die "cannot unpack $(basename "$archive"): neither unzip nor ${bsdtar} is available"
+        "$bsdtar" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$dir")" \
+          || die "could not unpack $(basename "$archive")"
+      fi
+      ;;
     *) tar -xzf "$archive" -C "$dir" || die "could not unpack $(basename "$archive")" ;;
   esac
 }
