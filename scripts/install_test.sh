@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# install_test.sh — check the Linux-only platform check and the apt package
-# list built from install-dependencies and packages.
+# install_test.sh — check the platform check, the release floor of macOS and
+# Windows, and the apt package list built from install-dependencies and
+# packages.
 #
 set -euo pipefail
 
@@ -15,20 +16,23 @@ failures=0
 pass() { printf 'ok:   %s\n' "$1"; }
 fail() { printf 'FAIL: %s\n' "$1"; failures=$((failures + 1)); }
 
+# check_platform compares the goreleaser names detect_platform gives a runner:
+# OS, ARCH, the archive extension and the binary's file name.
 check_platform() {
-  local runner_os="$1" runner_arch="$2" want_arch="$3"
+  local runner_os="$1" runner_arch="$2" want="$3" got
   RUNNER_OS="$runner_os" RUNNER_ARCH="$runner_arch"
-  OS="" ARCH=""
+  OS="" ARCH="" EXT="" EXE=""
   detect_platform
-  if [ "$OS" != "linux" ] || [ "$ARCH" != "$want_arch" ]; then
-    fail "${runner_os}/${runner_arch} -> OS=${OS} ARCH=${ARCH} (want OS=linux ARCH=${want_arch})"
+  got="${OS} ${ARCH} ${EXT} ${EXE}"
+  if [ "$got" != "$want" ]; then
+    fail "${runner_os}/${runner_arch} -> ${got} (want ${want})"
   else
-    pass "${runner_os}/${runner_arch} -> OS=${OS} ARCH=${ARCH}"
+    pass "${runner_os}/${runner_arch} -> ${got}"
   fi
 }
 
 # check_platform_rejected expects detect_platform to stop with a message that
-# contains want, so a macOS or Windows job learns why it failed.
+# contains want, so the job learns why it failed.
 check_platform_rejected() {
   local runner_os="$1" runner_arch="$2" want="$3" out status
   set +e
@@ -83,15 +87,60 @@ check_packages_rejected() {
   esac
 }
 
-check_platform Linux X64 amd64
-check_platform Linux ARM64 arm64
-check_platform Linux x86_64 amd64
-check_platform Linux aarch64 arm64
-check_platform_rejected macOS ARM64 "kago runs only on Linux, but this runner is macOS"
-check_platform_rejected Windows X64 "kago runs only on Linux, but this runner is Windows"
-check_platform_rejected "" X64 "kago runs only on Linux"
+check_platform Linux X64 "linux amd64 tar.gz kago"
+check_platform Linux ARM64 "linux arm64 tar.gz kago"
+check_platform Linux x86_64 "linux amd64 tar.gz kago"
+check_platform Linux aarch64 "linux arm64 tar.gz kago"
+check_platform macOS ARM64 "darwin arm64 tar.gz kago"
+check_platform macOS X64 "darwin amd64 tar.gz kago"
+check_platform Windows X64 "windows amd64 zip kago.exe"
+check_platform Windows ARM64 "windows arm64 zip kago.exe"
+check_platform_rejected "" X64 "unsupported runner OS"
+check_platform_rejected FreeBSD X64 "unsupported runner OS: 'FreeBSD'"
 check_platform_rejected Linux ARM "unsupported runner architecture"
 
+# check_floor runs check_release_has_platform for a runner and a version and
+# compares the outcome (ok or rejected) with want.
+check_floor() {
+  local runner_os="$1" version="$2" want="$3" got out status
+  set +e
+  out="$(
+    RUNNER_OS="$runner_os" RUNNER_ARCH=X64
+    detect_platform
+    NUM_VERSION="$version" TAG="v${version}"
+    check_release_has_platform 2>&1
+  )"
+  status=$?
+  set -e
+  got=ok
+  if [ "$status" -ne 0 ]; then
+    got=rejected
+  fi
+  if [ "$got" != "$want" ]; then
+    fail "${runner_os} v${version} -> ${got} (want ${want}): ${out}"
+  elif [ "$got" = rejected ] && [[ "$out" != *"from v0.12.0 on"* ]]; then
+    fail "${runner_os} v${version} rejected without naming the first release: ${out}"
+  else
+    pass "${runner_os} v${version} -> ${got}"
+  fi
+}
+
+check_floor Linux 0.1.0 ok
+check_floor macOS 0.12.0 ok
+check_floor macOS 0.12.1 ok
+check_floor macOS 0.13.0 ok
+check_floor macOS 1.0.0 ok
+check_floor macOS 0.12.10 ok
+check_floor Windows 0.12.0 ok
+check_floor macOS 0.11.1 rejected
+check_floor macOS 0.9.0 rejected
+check_floor Windows 0.1.0 rejected
+check_floor Windows 0.12.0-rc.1 rejected # a pre-release comes before its release
+check_floor Windows 0.12.1-rc.1 ok
+check_floor macOS 0.08.0 rejected       # leading zeros are not octal
+
+# The package checks below run as on a Linux runner.
+OS=linux
 runtime="labwc xwayland wlr-randr mesa-vulkan-drivers"
 check_packages true "" "$runtime"
 check_packages true "x11-apps" "$runtime x11-apps"
@@ -105,6 +154,38 @@ check_packages true "libgtk-3-0t64:amd64" "$runtime libgtk-3-0t64:amd64"
 check_packages true "x11-apps=7.7+11build4" "$runtime x11-apps=7.7+11build4"
 check_packages true "g++ libstdc++6" "$runtime g++ libstdc++6"
 check_packages_count "x11-apps fonts-noto-cjk" 2
+
+# macOS and Windows install no apt packages, and asking for some fails
+# instead of being ignored.
+check_packages_on() {
+  local runner_os="$1" packages="$2" want="$3" got out status
+  set +e
+  out="$(
+    RUNNER_OS="$runner_os" RUNNER_ARCH=X64
+    detect_platform
+    INPUT_INSTALL_DEPENDENCIES=true INPUT_PACKAGES="$packages"
+    APT_PACKAGES=()
+    resolve_packages 2>&1
+    printf '%d packages' "${#APT_PACKAGES[@]}"
+  )"
+  status=$?
+  set -e
+  got="$out"
+  if [ "$status" -ne 0 ]; then
+    got=rejected
+  fi
+  if [ "$got" != "$want" ]; then
+    fail "${runner_os} packages=$(printf '%q' "$packages") -> ${got} (want ${want}): ${out}"
+  else
+    pass "${runner_os} packages=$(printf '%q' "$packages") -> ${got}"
+  fi
+}
+
+check_packages_on macOS "" "0 packages"
+check_packages_on macOS $' \n ' "0 packages"
+check_packages_on Windows "" "0 packages"
+check_packages_on macOS "x11-apps" rejected
+check_packages_on Windows "fonts-noto-cjk" rejected
 # A glob must stay a word and then be rejected, never expand to file names.
 check_packages_rejected "*"
 check_packages_rejected "fonts-*"
@@ -145,6 +226,10 @@ check_apt_calls "two packages" "<sudo><apt-get><update>
 <sudo><env><DEBIAN_FRONTEND=noninteractive><apt-get><install><-y><--no-install-recommends><labwc><x11-apps>"
 APT_PACKAGES=()
 check_apt_calls "no packages" ""
+OS=darwin RUNNER_OS=macOS
+APT_PACKAGES=(labwc)
+check_apt_calls "macOS" ""
+OS=linux
 
 if [ "$failures" -ne 0 ]; then
   printf '%d test(s) failed\n' "$failures" >&2

@@ -1,5 +1,5 @@
 name: "Setup kago"
-description: "Install the kago GUI regression testing CLI and the headless compositor it needs (Linux amd64 / arm64)."
+description: "Install the kago GUI regression testing CLI on Linux, macOS or Windows, and on Linux the headless compositor it needs."
 author: "CHIKAMATSU Naohiro"
 
 branding:
@@ -12,11 +12,11 @@ inputs:
     required: false
     default: "latest"
   install-dependencies:
-    description: 'Install the apt packages kago needs at run time: labwc, xwayland, wlr-randr and mesa-vulkan-drivers. Set to "false" to skip them.'
+    description: 'Linux only: install the apt packages kago needs at run time: labwc, xwayland, wlr-randr and mesa-vulkan-drivers. Set to "false" to skip them.'
     required: false
     default: "true"
   packages:
-    description: "More apt packages to install, space-separated (for example the application under test or fonts). Installed even when install-dependencies is false."
+    description: "Linux only: more apt packages to install, space-separated (for example the application under test or fonts). Installed even when install-dependencies is false. Fails on macOS and Windows."
     required: false
     default: ""
   github-token:
