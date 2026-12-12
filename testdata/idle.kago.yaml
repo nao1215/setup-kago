@@ -1,0 +1,30 @@
+# IDLE, the editor that comes with Python, on macOS and Windows, where kago
+# drives the runner's own desktop. The test workflow approves the shots with
+# `kago snapshot update` and then compares against them with `kago run`,
+# which fails if kago cannot launch, type into or capture the window there.
+version: '1'
+suite:
+  name: setup-kago-desktop
+app:
+  command: ${env:PYTHON} -m idlelib -e
+  size: [640, 480]
+  env:
+    LANG: en_US.UTF-8
+  # IDLE reads its settings from .idlerc in kago's private home: a caret
+  # that does not blink.
+  fixtures:
+    - path: home/.idlerc/config-main.cfg
+      content: |
+        [EditorWindow]
+        cursor-blink = False
+  timeout: 60s
+settling:
+  stable_for: 400ms
+  timeout: 15s
+scenarios:
+  - name: idle
+    steps:
+      # A click makes the window the one that takes the keys.
+      - click: [320, 200]
+      - type: print("kago")
+      - shot: typed

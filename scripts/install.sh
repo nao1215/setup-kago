@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 #
-# install.sh — download and install a prebuilt kago release binary, then the
-# apt packages kago needs at run time.
+# install.sh — download and install a prebuilt kago release binary, then, on
+# Linux, the apt packages kago needs at run time.
 #
-# Runs as a composite-action step on GitHub-hosted runners. kago releases only
-# Linux binaries, so any other runner OS stops here before any download.
-#
-# Release artifacts are produced by kago's goreleaser config, e.g.:
-#   kago_0.1.0_linux_amd64.tar.gz
-#   kago_0.1.0_linux_arm64.tar.gz
+# Runs as a composite-action step on GitHub-hosted runners. Release artifacts
+# are produced by kago's goreleaser config, e.g.:
+#   kago_0.12.1_linux_amd64.tar.gz
+#   kago_0.12.1_darwin_arm64.tar.gz
+#   kago_0.12.1_windows_amd64.zip
 #   checksums.txt
 set -euo pipefail
 
@@ -65,15 +64,21 @@ extract_tag_name() {
 }
 
 # ---------------------------------------------------------------------------
-# Resolve the runner into goreleaser's naming. Only Linux is released.
+# Resolve the runner into goreleaser's naming. Sets OS, ARCH, EXT (the archive
+# extension) and EXE (the binary's file name).
 # ---------------------------------------------------------------------------
 detect_platform() {
+  EXT="tar.gz"
+  EXE="$BINARY"
   case "${RUNNER_OS:-}" in
     Linux) OS="linux" ;;
-    macOS|Windows)
-      die "kago runs only on Linux, but this runner is ${RUNNER_OS}. Use a Linux runner such as ubuntu-latest."
+    macOS) OS="darwin" ;;
+    Windows)
+      OS="windows"
+      EXT="zip"
+      EXE="${BINARY}.exe"
       ;;
-    *) die "unsupported runner OS: '${RUNNER_OS:-}'. kago runs only on Linux; use a Linux runner such as ubuntu-latest." ;;
+    *) die "unsupported runner OS: '${RUNNER_OS:-}' (expected Linux, macOS or Windows)" ;;
   esac
 
   case "${RUNNER_ARCH:-}" in
@@ -81,6 +86,34 @@ detect_platform() {
     ARM64|aarch64)    ARCH="arm64" ;;
     *) die "unsupported runner architecture: '${RUNNER_ARCH:-}' (expected X64 or ARM64)" ;;
   esac
+}
+
+# kago releases macOS and Windows binaries from this version on.
+readonly FIRST_DESKTOP_VERSION="0.12.0"
+
+# version_before reports whether the version $1 (X.Y.Z with an optional
+# suffix) comes before $2 (X.Y.Z). A pre-release of $2 counts as before it.
+version_before() {
+  local a="$1" b="$2" i
+  local core="${a%%[-+]*}"
+  local -a x y
+  IFS=. read -r -a x <<<"$core"
+  IFS=. read -r -a y <<<"$b"
+  for i in 0 1 2; do
+    if ((10#${x[i]} != 10#${y[i]})); then
+      ((10#${x[i]} < 10#${y[i]}))
+      return
+    fi
+  done
+  [[ "$a" == "$core"-* ]]
+}
+
+# check_release_has_platform stops before any download when the release
+# predates the binaries for OS.
+check_release_has_platform() {
+  if [ "$OS" != "linux" ] && version_before "$NUM_VERSION" "$FIRST_DESKTOP_VERSION"; then
+    die "kago ${TAG} has no ${RUNNER_OS} binary: kago releases one from v${FIRST_DESKTOP_VERSION} on. Use version: latest or v${FIRST_DESKTOP_VERSION} or later."
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -122,6 +155,15 @@ resolve_version() {
 # ---------------------------------------------------------------------------
 resolve_packages() {
   APT_PACKAGES=()
+  if [ "${OS:-linux}" != "linux" ]; then
+    # macOS and Windows need no compositor: kago drives the desktop itself.
+    # Packages for the application cannot come from apt there.
+    local rest="${INPUT_PACKAGES:-}"
+    rest="${rest//[[:space:]]/}"
+    [ -z "$rest" ] \
+      || die "packages installs apt packages, which only Linux runners have; install the application another way on ${RUNNER_OS:-this runner}"
+    return
+  fi
   if [ "${INPUT_INSTALL_DEPENDENCIES:-true}" = "true" ]; then
     APT_PACKAGES=("${RUNTIME_PACKAGES[@]}")
   fi
@@ -148,6 +190,10 @@ resolve_packages() {
 # Install APT_PACKAGES with apt-get.
 # ---------------------------------------------------------------------------
 install_packages() {
+  if [ "${OS:-linux}" != "linux" ]; then
+    log "Skipping apt packages (${RUNNER_OS:-this runner} needs no compositor)"
+    return
+  fi
   if [ "${#APT_PACKAGES[@]}" -eq 0 ]; then
     log "Skipping apt packages (install-dependencies: false, no packages)"
     return
@@ -170,6 +216,40 @@ install_packages() {
 }
 
 # ---------------------------------------------------------------------------
+# Hash and unpack on every runner OS.
+# ---------------------------------------------------------------------------
+# sha256 prints the SHA-256 of a file the way sha256sum does. macOS runners
+# have shasum and not always sha256sum.
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1"
+  else
+    shasum -a 256 "$1"
+  fi
+}
+
+# extract unpacks a .tar.gz or .zip archive into a directory. Git Bash on a
+# Windows runner has no unzip, and its GNU tar cannot read a zip; Windows' own
+# tar.exe (bsdtar) can.
+extract() {
+  local archive="$1" dir="$2"
+  case "$archive" in
+    *.zip)
+      if command -v unzip >/dev/null 2>&1; then
+        unzip -q "$archive" -d "$dir" || die "could not unpack $(basename "$archive")"
+      else
+        local bsdtar
+        bsdtar="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
+        [ -x "$bsdtar" ] || die "cannot unpack $(basename "$archive"): neither unzip nor ${bsdtar} is available"
+        "$bsdtar" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$dir")" \
+          || die "could not unpack $(basename "$archive")"
+      fi
+      ;;
+    *) tar -xzf "$archive" -C "$dir" || die "could not unpack $(basename "$archive")" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # Verify the archive against checksums.txt (SHA-256).
 # ---------------------------------------------------------------------------
 verify_checksum() {
@@ -178,7 +258,7 @@ verify_checksum() {
   expected="$(grep -E "[[:space:]]\*?${name//./\\.}$" "$checksums" | awk '{print $1}' | head -n1)"
   [ -n "$expected" ] || die "checksum for ${name} not found in checksums.txt"
 
-  actual="$(sha256sum "$archive" | awk '{print $1}')" \
+  actual="$(sha256 "$archive" | awk '{print $1}')" \
     || die "sha256sum failed to hash ${name}"
 
   # Normalize to lowercase for comparison.
@@ -213,9 +293,10 @@ verify_attestation() {
 main() {
   detect_platform
   resolve_version
+  check_release_has_platform
   resolve_packages
 
-  local archive_name="${BINARY}_${NUM_VERSION}_${OS}_${ARCH}.tar.gz"
+  local archive_name="${BINARY}_${NUM_VERSION}_${OS}_${ARCH}.${EXT}"
   local base_url="https://github.com/${OWNER}/${REPO}/releases/download/${TAG}"
 
   log "Installing ${BINARY} ${TAG} (${OS}/${ARCH})"
@@ -255,11 +336,11 @@ main() {
 
   local extract_dir="${workdir}/extracted"
   mkdir -p "$extract_dir"
-  tar -xzf "$archive_path" -C "$extract_dir"
+  extract "$archive_path" "$extract_dir"
 
   local src_bin
-  src_bin="$(find "$extract_dir" -type f -name "$BINARY" | head -n1)"
-  [ -n "$src_bin" ] || die "binary '${BINARY}' not found inside ${archive_name}"
+  src_bin="$(find "$extract_dir" -type f -name "$EXE" | head -n1)"
+  [ -n "$src_bin" ] || die "binary '${EXE}' not found inside ${archive_name}"
 
   # The compositor packages come after the binary: a wrong version or a failed
   # checksum stops the job before the slow apt-get update.
@@ -270,21 +351,32 @@ main() {
   if [ -z "$install_dir" ]; then
     install_dir="${HOME}/.kago/bin"
   fi
+  if [ "$OS" = "windows" ]; then
+    install_dir="$(cygpath -u "$install_dir")"
+  fi
   mkdir -p "$install_dir"
 
-  local dest_bin="${install_dir}/${BINARY}"
+  local dest_bin="${install_dir}/${EXE}"
   cp "$src_bin" "$dest_bin"
   chmod +x "$dest_bin"
 
-  if [ "${INPUT_ADD_TO_PATH:-true}" = "true" ] && [ -n "${GITHUB_PATH:-}" ]; then
-    printf '%s\n' "$install_dir" >>"$GITHUB_PATH"
+  # Later steps on Windows may run in PowerShell or cmd, which read Windows
+  # paths only.
+  local shown_dir="$install_dir" shown_bin="$dest_bin"
+  if [ "$OS" = "windows" ]; then
+    shown_dir="$(cygpath -w "$install_dir")"
+    shown_bin="$(cygpath -w "$dest_bin")"
   fi
 
-  log "Installed ${BINARY} -> ${dest_bin}"
+  if [ "${INPUT_ADD_TO_PATH:-true}" = "true" ] && [ -n "${GITHUB_PATH:-}" ]; then
+    printf '%s\n' "$shown_dir" >>"$GITHUB_PATH"
+  fi
+
+  log "Installed ${EXE} -> ${shown_bin}"
 
   set_output "version" "$TAG"
-  set_output "bin-path" "$dest_bin"
-  set_output "install-dir" "$install_dir"
+  set_output "bin-path" "$shown_bin"
+  set_output "install-dir" "$shown_dir"
 }
 
 # Only run when executed directly, so tests can source the functions above.

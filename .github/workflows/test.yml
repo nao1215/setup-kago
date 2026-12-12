@@ -37,7 +37,7 @@ jobs:
       - name: Test release tag normalization
         run: bash scripts/release_meta_test.sh
 
-  # Install kago with its compositor on both released architectures, then run
+  # Install kago with its compositor on both Linux architectures, then run
   # a real GUI spec: approving the shot and comparing against it proves that
   # labwc, Xwayland and the Vulkan driver work, not only that the binary runs.
   install:
@@ -164,9 +164,80 @@ jobs:
             exit 1
           fi
 
-  # kago releases only Linux binaries, so other runners must fail at once.
-  install-unsupported:
-    name: Install on ${{ matrix.os }}
+  # On macOS and Windows kago drives the runner's own desktop: no compositor
+  # and no apt. IDLE, from actions/setup-python, is the application; the shot
+  # is approved and then compared, as with xeyes on Linux.
+  install-desktop:
+    name: Install and run a spec (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, python: python}
+          # pythonw opens no console window next to IDLE.
+          - {os: windows-latest, python: pythonw}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Setup kago
+        id: setup
+        uses: ./
+        with:
+          version: latest
+
+      - name: Verify kago on PATH
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+          OUT_BIN_PATH: ${{ steps.setup.outputs.bin-path }}
+        run: |
+          echo "bin-path=${OUT_BIN_PATH}"
+          test -f "${OUT_BIN_PATH}"
+          command -v kago
+          got="$(kago version)"
+          echo "${got}"
+          test "${got}" = "kago ${OUT_VERSION}"
+
+      - name: Verify kago on PATH from PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: kago version
+
+      - name: Approve the IDLE shot
+        working-directory: testdata
+        env:
+          PYTHON: ${{ matrix.python }}
+        run: kago snapshot update idle.kago.yaml
+
+      - name: Compare against the approved shot
+        working-directory: testdata
+        env:
+          PYTHON: ${{ matrix.python }}
+        run: kago run idle.kago.yaml
+
+      - name: Keep the screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens-${{ matrix.os }}
+          path: testdata/.kago
+          include-hidden-files: true
+          retention-days: 5
+
+  # Releases before v0.12.0 have no macOS or Windows binary: asking for one
+  # must fail before any download.
+  install-desktop-too-old:
+    name: Install v0.11.1 on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -178,10 +249,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup kago on a runner kago does not support
+      - name: Setup kago with a release that has no binary for this runner
         id: setup
         continue-on-error: true
         uses: ./
+        with:
+          version: v0.11.1
 
       - name: Expect the setup step to have failed
         shell: bash

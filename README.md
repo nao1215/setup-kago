@@ -8,12 +8,13 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/nao1215/setup-kago/badge)](https://scorecard.dev/viewer/?uri=github.com/nao1215/setup-kago)
 
 GitHub Action to install [kago](https://github.com/nao1215/kago), a GUI
-regression testing tool, and the headless compositor it runs applications in.
+regression testing tool, and on Linux the headless compositor it runs
+applications in.
 
 It downloads a prebuilt release binary, so the workflow needs no Go setup or
-`go build`, and installs `labwc`, `xwayland`, `wlr-randr` and
-`mesa-vulkan-drivers` with apt. kago runs only on Linux (amd64 / arm64); on a
-macOS or Windows runner the action fails before any download.
+`go build`. It runs on Linux, macOS and Windows runners (amd64 and arm64). On
+Linux it also installs `labwc`, `xwayland`, `wlr-randr` and
+`mesa-vulkan-drivers` with apt.
 
 ## Quick start
 
@@ -22,8 +23,28 @@ macOS or Windows runner the action fails before any download.
 - run: kago run tests/screens
 ```
 
-`kago` is now on `PATH`, and the runner can start applications under kago's
-headless compositor. No display or `xvfb` is needed.
+`kago` is now on `PATH`. On Linux the runner can start applications under
+kago's headless compositor, so no display or `xvfb` is needed.
+
+## macOS and Windows
+
+```yaml
+runs-on: macos-latest # or windows-latest
+steps:
+  - uses: nao1215/setup-kago@v0
+  - run: kago run tests/screens
+```
+
+On macOS and Windows, kago drives the runner's own desktop, so the action
+installs only the binary. Install the application under test in another
+step, because `packages` installs apt packages and fails on these runners.
+kago publishes macOS and Windows binaries from v0.12.0 on, so an older
+`version` fails before any download.
+
+GitHub-hosted macOS and Windows runners start with a 1024x768 desktop, and
+the window with its title bar must fit on it. See
+[kago's install guide](https://nao1215.github.io/kago/install/) for what
+macOS and Windows need.
 
 ## Install the application under test
 
@@ -33,10 +54,10 @@ headless compositor. No display or `xvfb` is needed.
     packages: x11-apps fonts-noto-cjk
 ```
 
-`packages` takes more apt packages, separated by spaces or line breaks, and
-installs them in the same `apt-get install` as the compositor. Each word must
-be a Debian package name, optionally with `:arch` or `=version`; anything else,
-such as `-o` or `*`, fails the step.
+On Linux, `packages` takes more apt packages, separated by spaces or line
+breaks, and installs them in the same `apt-get install` as the compositor.
+Each word must be a Debian package name, optionally with `:arch` or
+`=version`; anything else, such as `-o` or `*`, fails the step.
 
 ## Pin a version
 
@@ -56,8 +77,8 @@ before any download.
 | Name                   | Default               | Description                                                                 |
 | ---------------------- | --------------------- | --------------------------------------------------------------------------- |
 | `version`              | `latest`              | Release to install: `latest`, `v0.1.0`, or `0.1.0`.                         |
-| `install-dependencies` | `true`                | Install `labwc`, `xwayland`, `wlr-randr` and `mesa-vulkan-drivers` with apt. |
-| `packages`             | `""`                  | More apt packages, space-separated. Installed even when `install-dependencies` is `false`. |
+| `install-dependencies` | `true`                | Linux only: install `labwc`, `xwayland`, `wlr-randr` and `mesa-vulkan-drivers` with apt. |
+| `packages`             | `""`                  | Linux only: more apt packages, space-separated. Installed even when `install-dependencies` is `false`. |
 | `github-token`         | `${{ github.token }}` | Token for API requests / downloads (avoids rate limiting).                  |
 | `install-dir`          | `$HOME/.kago/bin`     | Where to install the binary. Added to `PATH`.                               |
 | `verify-checksum`      | `true`                | Verify the archive against `checksums.txt` (SHA-256).                       |
@@ -91,8 +112,8 @@ The action fails when an enabled verification cannot be completed:
 Both checks run before apt, so a bad download stops the job before
 `apt-get update`.
 
-The action derives release asset names (`kago_<version>_linux_<arch>.tar.gz`)
-from kago's [goreleaser](https://goreleaser.com/) config. If kago's release
+The action derives release asset names (`kago_<version>_<os>_<arch>.tar.gz`,
+and `.zip` on Windows) from kago's [goreleaser](https://goreleaser.com/) config. If kago's release
 naming changes, this action must be updated to match.
 
 ## Approve screenshots from CI
@@ -131,9 +152,9 @@ for details.
 | Technique | Bug class caught here |
 |---|---|
 | [Version input boundaries](scripts/version_test.sh) | `latest`, empty, whitespace, `v`-less and pre-release inputs resolving to the wrong tag |
-| [Platform and apt packages](scripts/install_test.sh) | macOS / Windows runners not stopped, `packages` split, globbed or passing options to `apt-get` |
+| [Platform and apt packages](scripts/install_test.sh) | Wrong asset name or binary name for a runner, a macOS / Windows release requested before v0.12.0, apt packages requested on macOS / Windows, `packages` split, globbed or passing options to `apt-get` |
 | [Release tag normalization](scripts/release_meta_test.sh) | Floating `vX` / `vX.Y` tags computed from a malformed release tag |
-| [Real-runner installs](.github/workflows/test.yml) | Asset naming, extraction, checksum and `PATH` breakage on Linux amd64 / arm64, a compositor that does not start (an [xeyes spec](testdata/xeyes.kago.yaml) is approved and then compared), pinned versions installing something else, and a missing release, a malformed version or a non-Linux runner passing silently |
+| [Real-runner installs](.github/workflows/test.yml) | Asset naming, extraction, checksum and `PATH` breakage on Linux amd64 / arm64, macOS and Windows; a compositor that does not start (an [xeyes spec](testdata/xeyes.kago.yaml) is approved and then compared); a desktop kago cannot drive (an [IDLE spec](testdata/idle.kago.yaml) on macOS and Windows); pinned versions installing something else; and a missing release, a malformed version or a release without a binary for the runner passing silently |
 
 ## License
 
