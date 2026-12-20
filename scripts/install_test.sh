@@ -205,7 +205,15 @@ check_apt_calls() {
   log="$(mktemp)"
   # The recorders are only called through install_packages below.
   # shellcheck disable=SC2329
-  sudo() { printf '<%s>' sudo "$@" >>"$log"; printf '\n' >>"$log"; }
+  sudo() {
+    printf '<%s>' sudo "$@" >>"$log"
+    printf '\n' >>"$log"
+    # The first APT_FAIL_INSTALLS installs fail.
+    if [ "$1" = timeout ] && [ "${APT_FAIL_INSTALLS:-0}" -gt 0 ]; then
+      APT_FAIL_INSTALLS=$((APT_FAIL_INSTALLS - 1))
+      return 1
+    fi
+  }
   # shellcheck disable=SC2329
   apt-get() { printf '<%s>' apt-get "$@" >>"$log"; printf '\n' >>"$log"; }
   # shellcheck disable=SC2329
@@ -222,8 +230,18 @@ check_apt_calls() {
 }
 
 APT_PACKAGES=(labwc x11-apps)
-check_apt_calls "two packages" "<sudo><apt-get><update>
-<sudo><env><DEBIAN_FRONTEND=noninteractive><apt-get><install><-y><--no-install-recommends><labwc><x11-apps>"
+apt_net="<-o><Acquire::http::Timeout=30><-o><Acquire::https::Timeout=30><-o><Acquire::Retries=3>"
+check_apt_calls "two packages" "<sudo><apt-get>${apt_net}<update>
+<sudo><timeout><600><env><DEBIAN_FRONTEND=noninteractive><apt-get>${apt_net}<install><-y><--no-install-recommends><labwc><x11-apps>"
+
+# An install that fails (or hangs and is stopped) runs again, after dpkg
+# finishes what the stopped one left.
+APT_FAIL_INSTALLS=1
+check_apt_calls "a failed install runs again" "<sudo><apt-get>${apt_net}<update>
+<sudo><timeout><600><env><DEBIAN_FRONTEND=noninteractive><apt-get>${apt_net}<install><-y><--no-install-recommends><labwc><x11-apps>
+<sudo><dpkg><--configure><-a>
+<sudo><timeout><600><env><DEBIAN_FRONTEND=noninteractive><apt-get>${apt_net}<install><-y><--no-install-recommends><labwc><x11-apps>"
+APT_FAIL_INSTALLS=0
 APT_PACKAGES=()
 check_apt_calls "no packages" ""
 OS=darwin RUNNER_OS=macOS

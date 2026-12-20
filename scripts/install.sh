@@ -18,6 +18,8 @@ readonly BINARY="kago"
 # The headless compositor kago's Linux driver starts, and the Vulkan driver
 # (lavapipe) it renders with. These are the dependencies of kago's .deb package.
 readonly RUNTIME_PACKAGES=(labwc xwayland wlr-randr mesa-vulkan-drivers)
+# Seconds one apt-get install may take before it is stopped and run again.
+readonly APT_INSTALL_TIMEOUT=600
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -207,12 +209,25 @@ install_packages() {
     sudo=(sudo)
   fi
 
+  # A mirror that stops sending in the middle of a file left apt-get
+  # waiting until the job timed out (39 minutes on a 61 MB font). Each
+  # download gives up after 30 s without data and is tried again, and an
+  # install that still hangs is stopped and run again, three times at most.
+  local net=(-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3)
+
   log "Installing apt packages: ${APT_PACKAGES[*]}"
-  "${sudo[@]+"${sudo[@]}"}" apt-get update \
+  "${sudo[@]+"${sudo[@]}"}" apt-get "${net[@]}" update \
     || die "apt-get update failed"
-  "${sudo[@]+"${sudo[@]}"}" env DEBIAN_FRONTEND=noninteractive \
-    apt-get install -y --no-install-recommends "${APT_PACKAGES[@]}" \
-    || die "apt-get install failed for: ${APT_PACKAGES[*]}"
+  local attempt
+  for attempt in 1 2 3; do
+    if "${sudo[@]+"${sudo[@]}"}" timeout "${APT_INSTALL_TIMEOUT}" env DEBIAN_FRONTEND=noninteractive \
+      apt-get "${net[@]}" install -y --no-install-recommends "${APT_PACKAGES[@]}"; then
+      return
+    fi
+    log "apt-get install did not finish (attempt ${attempt} of 3)"
+    "${sudo[@]+"${sudo[@]}"}" dpkg --configure -a || true
+  done
+  die "apt-get install failed for: ${APT_PACKAGES[*]}"
 }
 
 # ---------------------------------------------------------------------------
