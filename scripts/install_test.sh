@@ -249,6 +249,37 @@ APT_PACKAGES=(labwc)
 check_apt_calls "macOS" ""
 OS=linux
 
+# check_retries runs gh_curl with a curl that fails with each of the exit codes in
+# codes in turn (0 for a download that worked), and compares how often it ran
+# and what gh_curl returned.
+check_retries() {
+  local codes="$1" want="$2" dir got status=0
+  dir="$(mktemp -d)"
+  printf '%s\n' "$codes" | tr ' ' '\n' >"${dir}/codes"
+  (
+    # shellcheck disable=SC2329  # gh_curl runs it.
+    curl() {
+      local code
+      echo run >>"${dir}/runs"
+      code="$(sed -n "$(wc -l <"${dir}/runs" | tr -d ' ')p" "${dir}/codes")"
+      return "${code:-0}"
+    }
+    RETRY_WAIT=0 gh_curl https://example.invalid/
+  ) || status=$?
+  got="$(wc -l <"${dir}/runs" | tr -d ' ') runs, exit ${status}"
+  rm -rf "$dir"
+  if [ "$got" != "$want" ]; then
+    fail "curl exits ${codes} -> ${got} (want ${want})"
+  else
+    pass "curl exits ${codes} -> ${got}"
+  fi
+}
+
+check_retries "0" "1 runs, exit 0"
+check_retries "35 56 0" "3 runs, exit 0"
+check_retries "22" "1 runs, exit 22"
+check_retries "35 35 35 35" "4 runs, exit 35"
+
 if [ "$failures" -ne 0 ]; then
   printf '%d test(s) failed\n' "$failures" >&2
   exit 1

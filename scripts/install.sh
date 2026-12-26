@@ -40,14 +40,23 @@ set_output() {
 # release asset host has returned 504 for longer than three tries two seconds
 # apart, failing a job on a download that worked a minute later.
 gh_curl() {
+  local args=(--fail --silent --show-error --location --retry 5 -H "X-GitHub-Api-Version: 2022-11-28")
   if [ -n "${INPUT_GITHUB_TOKEN:-}" ]; then
-    curl --fail --silent --show-error --location --retry 5 \
-      -H "X-GitHub-Api-Version: 2022-11-28" \
-      -H "Authorization: Bearer ${INPUT_GITHUB_TOKEN}" "$@"
-  else
-    curl --fail --silent --show-error --location --retry 5 \
-      -H "X-GitHub-Api-Version: 2022-11-28" "$@"
+    args+=(-H "Authorization: Bearer ${INPUT_GITHUB_TOKEN}")
   fi
+  local try status
+  for try in 1 2 3 4; do
+    status=0
+    curl "${args[@]}" "$@" || status=$?
+    case "$status" in
+      # --retry leaves these out: no such host, no TLS connection, and a
+      # connection cut while it sent or received. A 404 (22) is not tried again.
+      6 | 35 | 52 | 55 | 56 | 92) ;;
+      *) return "$status" ;;
+    esac
+    [ "$try" -eq 4 ] || sleep "$((try * ${RETRY_WAIT:-3}))"
+  done
+  return "$status"
 }
 
 extract_tag_name() {
